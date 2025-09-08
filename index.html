@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GHOST — Next-Hour Signal Analyzer</title>
+<style>
+  :root{--bg:#0b0e14;--ink:#e5e7eb;--edge:#1f2a44;--card:#0f1220;--ok:#34d399;--mid:#f59e0b}
+  *{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 800px at 100% 0%,rgba(34,211,238,.08),transparent 60%),radial-gradient(1000px 700px at 0% 100%,rgba(124,58,237,.08),transparent 60%),linear-gradient(180deg,#0a0c13,#0b0e14);color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,Segoe UI,Roboto}
+  .wrap{max-width:960px;margin:24px auto;padding:0 16px}
+  .card{background:linear-gradient(180deg,rgba(20,24,45,.75),rgba(12,15,28,.75));border:1px solid var(--edge);border-radius:18px;padding:16px;box-shadow:0 25px 60px rgba(0,0,0,.45)}
+  .grid{display:grid;gap:16px}@media(min-width:900px){.grid{grid-template-columns:1.1fr .9fr}}
+  h1{margin:0 0 10px;font-size:20px;font-weight:800;color:#e9d5ff} .hint{font-size:12px;color:#9fb4ff}
+  textarea,select,button{width:100%;background:#0b1022;color:var(--ink);border:1px solid #263055;border-radius:12px;padding:12px}
+  textarea{min-height:160px;resize:vertical;font-family:ui-monospace,Menlo,Consolas,monospace}
+  textarea:focus,select:focus{outline:none;border-color:#445bff;box-shadow:0 0 0 3px rgba(68,91,255,.15)}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .btn{background:linear-gradient(135deg,rgba(124,58,237,.95),rgba(34,211,238,.95));border:none;color:#fff;font-weight:700;border-radius:14px;padding:12px;cursor:pointer}
+  .btn-ghost{background:#0b1022;border:1px solid #2a3561;color:#cbd5ff}
+  .footer{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .signals{display:grid;gap:10px;margin-top:12px}
+  .sig{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border:1px solid #263055;border-radius:14px;background:linear-gradient(180deg,rgba(15,20,40,.78),rgba(9,12,24,.78))}
+  .num{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;font-weight:800;background:linear-gradient(160deg,rgba(124,58,237,.22),rgba(34,211,238,.18));border:1px solid #3b2d71;color:#e9d5ff}
+  .time{font-weight:800}.od{font-size:13px;color:#cbd5ff}
+  .badge{font-size:11px;border-radius:999px;padding:5px 10px;border:1px solid transparent}
+  .safe{background:rgba(52,211,153,.18);border-color:rgba(52,211,153,.35);color:#052}
+  .mid{background:rgba(245,158,11,.18);border-color:rgba(245,158,11,.35);color:#3b2500}
+  .error{color:#fecaca;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>👻 GHOST — Next-Hour Signal Analyzer</h1>
+  <div class="hint">Paste last hour <b>HIGH odds</b> (minutes only output). Upload ⇒ auto-lock to the <b>next hour</b>.</div>
+
+  <div class="grid" style="margin-top:12px">
+    <!-- INPUT -->
+    <div class="card">
+      <label>📝 Enter last hour highs (one per line)</label>
+      <textarea id="data" placeholder="Accepted:
+14:13 14.26
+14:18 125.03
+14:38 104.89
+14:51 78.31
+14:56 17.37"></textarea>
+
+      <div class="row" style="margin-top:10px">
+        <div>
+          <label>How many signals</label>
+          <select id="count"><option>8</option><option selected>12</option><option>15</option></select>
+        </div>
+        <div>
+          <label>Merge within (minutes)</label>
+          <select id="merge"><option>1</option><option selected>2</option><option>3</option></select>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:10px">
+        <div>
+          <label>Gap Profile</label>
+          <select id="profile">
+            <option value="balanced" selected>Balanced</option>
+            <option value="aggressive">Aggressive</option>
+            <option value="conservative">Conservative</option>
+          </select>
+        </div>
+        <div>
+          <label>Target (auto)</label>
+          <input id="target" disabled value="--:--"/>
+        </div>
+      </div>
+
+      <div class="footer">
+        <button id="upload" class="btn">⬆️ Upload Data</button>
+        <button id="gen" class="btn-ghost" disabled>⚡ Generate Signals</button>
+        <span class="hint">Formats: <code>HH:MM ODD</code> or <code>HH:MM:SS ODD</code> (x optional).</span>
+        <div id="err" class="error"></div>
+      </div>
+    </div>
+
+    <!-- OUTPUT -->
+    <div class="card">
+      <label>📡 Generated Signals (next hour only)</label>
+      <div id="signals" class="signals"></div>
+      <div class="footer">
+        <button id="copy" class="btn-ghost">📋 Copy All</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(()=>{
+  const q=id=>document.getElementById(id);
+  const txt=q('data'), upload=q('upload'), gen=q('gen'), out=q('signals'), err=q('err');
+  const countSel=q('count'), mergeSel=q('merge'), profileSel=q('profile'), target=q('target'), copy=q('copy');
+
+  let highs=[], nextStart=0; // minutes from midnight
+
+  const toMin=t=>{const p=t.split(':').map(n=>parseInt(n,10));return p[0]*60+p[1]};
+  const toHHMM=m=>{m=(m%(24*60)+24*60)%(24*60);const h=Math.floor(m/60),mm=m%60;return String(h).padStart(2,'0')+':'+String(mm).padStart(2,'0')};
+
+  function parse(raw){
+    const lines=raw.split('\n').map(s=>s.trim()).filter(Boolean), arr=[];
+    for(const ln of lines){
+      const m=ln.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d+(?:\.\d+)?)(x)?$/i);
+      if(!m) continue;
+      const time=m[1].slice(0,5), odd=parseFloat(m[2]);
+      arr.push({time,odd,tmin:toMin(time)});
+    }
+    arr.sort((a,b)=>a.tmin-b.tmin);
+    return arr;
+  }
+
+  function gapRange(odd){
+    if(odd>=100) return [15,20];
+    if(odd>=70)  return [10,15];
+    if(odd>=30)  return [7,10];
+    if(odd>=20)  return [5,7];
+    if(odd>=10)  return [3,4];
+    return [2,3];
+  }
+  function adjust([a,b],mode){
+    if(mode==='aggressive') return [Math.max(1,a-1), Math.max(a,b-1)];
+    if(mode==='conservative') return [a+1,b+1];
+    return [a,b];
+  }
+  const tag=o=>o>=20?'mid':'safe';
+  const hint=o=>o>=100?'10x–20x':o>=70?'20x–30x':o>=30?'15x–25x':o>=20?'10x–20x':'7x–12x';
+  const wt=o=>o>=100?4:o>=70?3:o>=30?2:o>=20?1.5:1;
+
+  upload.addEventListener('click',()=>{
+    highs=parse(txt.value);
+    if(!highs.length){err.textContent='⚠️ No valid rows. Example: 14:38 104.89';return;}
+    const last=highs[highs.length-1].tmin;        // last high minute (14:56 -> 896)
+    nextStart=(Math.floor(last/60)+1)*60;         // next hour start (15:00 -> 900)
+    target.value=`${toHHMM(nextStart)}–${toHHMM(nextStart+59)}`;
+    gen.disabled=false; err.textContent='✅ Data uploaded. Target hour locked.';
+  });
+
+  gen.addEventListener('click',()=>{
+    out.innerHTML=''; err.textContent='';
+    if(!highs.length) {err.textContent='⚠️ Upload first.'; return;}
+    const want=parseInt(countSel.value,10), merge=parseInt(mergeSel.value,10), mode=profileSel.value;
+    const end=nextStart+60, cand=[];
+    for(const b of highs){
+      let r=adjust(gapRange(b.odd),mode);
+      const mid=Math.round((r[0]+r[1])/2);
+      for(const g of new Set([r[0],mid,r[1]])){
+        const t=b.tmin+g;
+        if(t>=nextStart && t<end){
+          cand.push({t,hhmm:toHHMM(t),score:wt(b.odd),tag:tag(b.odd),hint:hint(b.odd),note:`+${g}m from ${b.time} • ${b.odd.toFixed(2)}x`});
+        }
+      }
+    }
+    cand.sort((a,b)=>b.score-a.score || a.t-b.t);
+    const used=[], keep=[];
+    for(const c of cand){
+      if(used.every(u=>Math.abs(u-c.t)>merge)){ keep.push(c); used.push(c.t); }
+      if(keep.length>=want) break;
+    }
+    if(!keep.length){ out.innerHTML=`<div class="hint">No signals between <b>${toHHMM(nextStart)}</b>–<b>${toHHMM(end-1)}</b>.</div>`; return;}
+    keep.sort((a,b)=>a.t-b.t).forEach((c,i)=>{
+      const el=document.createElement('div'); el.className='sig';
+      el.innerHTML=`<div style="display:flex;gap:10px;align-items:center">
+        <div class="num">${i+1}</div>
+        <div><div class="time">Signal ${i+1} – ${c.hhmm}</div>
+        <div class="od">Expected: <b>${c.hint}</b> • <span class="hint">${c.note}</span></div></div></div>
+        <div class="badge ${c.tag==='safe'?'safe':'mid'}">${c.tag==='safe'?'🟢 SAFE':'🟡 MID'}</div>`;
+      out.appendChild(el);
+    });
+  });
+
+  copy.addEventListener('click',()=>{
+    const lines=[...document.querySelectorAll('.sig')].map((el,i)=>{
+      const t=el.querySelector('.time').textContent.trim();
+      const o=el.querySelector('.od').textContent.trim();
+      return `${t} – ${o}`;
+    });
+    if(!lines.length) return;
+    navigator.clipboard.writeText(lines.join('\n'));
+    copy.textContent='✅ Copied'; setTimeout(()=>copy.textContent='📋 Copy All',1200);
+  });
+})();
+</script>
+</body>
+</html>
